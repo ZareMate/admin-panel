@@ -213,7 +213,7 @@ export async function createApp(config:Config, options:{bridge?:Bridge;fetcher?:
   });
   app.get('/api/tickets/counts',async req=>{const {counts,mentions,mentionTotal}=tickets.list(req.panelSession!.user,undefined,0);return {counts,mentions,mentionTotal,total:Object.values(counts).reduce((sum,count)=>sum+count,0)};});
   app.get<{Querystring:{category?:string;offset?:string}}>('/api/tickets',async req=>tickets.list(req.panelSession!.user,req.query.category,req.query.offset));
-  app.get('/bridge',{websocket:true},socket=>bridge.attach(socket));
+  app.get('/bridge',{websocket:true},(socket,req)=>bridge.attach(socket,req.headers['x-bridge-clock']==='monotonic-v1'));
   app.get('/api/live',{websocket:true},(socket,req)=>live.attach(socket,req.cookies.panel_session||''));
   app.get('/api/auth/method',async()=>({mode:config.mode}));
   app.post('/api/auth/minecraft/issue',async req=>{auth.allowLogin('minecraft-issue:'+uuid(object(req.body).minecraftUuid));return minecraftLogin.issue(req.body);});

@@ -387,3 +387,7 @@ messages incrementally. Edits and deletions invalidate that channel's cached sca
 The existing 30-second bot sync and 15-second panel polling refresh the indicators;
 large initial history scans can take longer. Category permissions still control
 all counts, highlights, and ticket access.
+
+### Bridge clock compatibility
+
+Deploy the updated Minecraft mod and web server together for clock-independent request deadlines. The mod advertises `X-Bridge-Clock: monotonic-v1`; reverse proxies must preserve this header. The web server samples the game process's monotonic clock five times and selects the lowest-latency valid sample, with a conservative deadline margin. It refreshes calibration on the heartbeat and after reconnect; stale or unavailable calibration blocks mutations rather than replaying them. Calibration probes share the serialized game worker to avoid interleaving batched messages, so a busy bridge can reject calibration. Older peers retain legacy wall-clock deadlines and still require synchronized clocks. No OS clock adjustments are made.

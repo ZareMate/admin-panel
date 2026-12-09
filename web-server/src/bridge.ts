@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws';
+import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { Failure, type User } from './common.js';
 import { BatchReceiver } from './batches.js';
@@ -31,6 +32,29 @@ export class Bridge {
   private pending = new Map<string,Pending>();
   private timer: NodeJS.Timeout;
   private alive = false;
+  private monotonic = false;
+  private clock?: { offset:number; at:number };
+  private calibrating?: Promise<void>;
+  private calibrate(peer:WebSocket):Promise<void> {
+    if(this.calibrating)return this.calibrating;
+    const run=async()=>{
+      let best:{offset:number;at:number;rtt:number}|undefined;
+      for(let i=0;i<5;i++){
+        if(this.peer!==peer)throw new Failure(503,'Minecraft bridge disconnected');
+        const start=performance.now();
+        const sample=await this.call('clock-sync') as {monotonicMs?:number};
+        const end=performance.now(),rtt=end-start;
+        if(typeof sample.monotonicMs!=='number'||!Number.isSafeInteger(sample.monotonicMs))throw new Failure(503,'Invalid Minecraft clock sample');
+        // Lower bound on remote clock offset: never extend a deadline by network delay.
+        if(rtt<=2000&&(!best||rtt<best.rtt))best={offset:sample.monotonicMs-end-100,at:end,rtt};
+      }
+      if(!best||this.peer!==peer)throw new Failure(503,'Minecraft clock calibration unavailable');
+      this.clock=best;
+      console.info('[bridge] monotonic clock calibrated',{roundTripMs:best.rtt});
+    };
+    const pending=run().finally(()=>{if(this.calibrating===pending)this.calibrating=undefined;});
+    this.calibrating=pending;return pending;
+  }
   private cached?: { value:unknown; at:number; peer:WebSocket };
   private refreshing?: Promise<unknown>;
   constructor(private timeout = 20_000) {
@@ -39,13 +63,14 @@ export class Bridge {
       try{this.batches.checkTimeout();}catch{this.peer.terminate();return;}
       if (!this.alive) { this.peer.terminate(); return; }
       this.alive = false; this.peer.ping();
+      if(this.monotonic)void this.calibrate(this.peer).catch(error=>console.warn('[bridge] clock calibration failed',error.message));
     },20_000); this.timer.unref();
   }
   get connected() { return this.peer?.readyState === WebSocket.OPEN; }
-  attach(peer: WebSocket) {
+  attach(peer: WebSocket, monotonic=false) {
     if (this.peer) { peer.close(1008,'A Minecraft server is already connected'); return; }
     this.batches.reset();
-    this.peer = peer; this.alive = true; this.cached = undefined;
+    this.peer = peer; this.alive = true; this.cached = undefined; this.monotonic=monotonic; this.clock=undefined; this.calibrating=undefined;
     peer.on('pong',()=>{ if (this.peer===peer) this.alive=true; });
     peer.on('message',(data,binary)=>{
       if (this.peer !== peer) return;
@@ -83,10 +108,18 @@ export class Bridge {
   private failAll() { for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(this.offline()); } this.pending.clear(); }
   call(operation:string, fields:Record<string,unknown> = {}): Promise<unknown> {
     if (!this.connected) return Promise.reject(this.offline());
+    if(this.monotonic&&operation!=='clock-sync'&&(!this.clock||performance.now()-this.clock.at>45_000)){
+      const peer=this.peer!;
+      if(operation==='mutate'||operation==='tsa-list-update'||operation==='tsa-setting-update'){
+        void this.calibrate(peer).catch(()=>{});
+        return Promise.reject(new Failure(503,'Minecraft clock calibration pending; retry the action'));
+      }
+      return this.calibrate(peer).then(()=>{if(this.peer!==peer)throw this.offline();return this.call(operation,fields);});
+    }
     if (this.pending.size>=32) return Promise.reject(new Failure(503,'Minecraft bridge busy'));
     const id=randomUUID(), peer=this.peer!;
     // Keep mutation deadlines unchanged: never allow moderation actions to execute unexpectedly late.
-    const timeoutMs=operation==='mutate'?this.timeout:60_000;
+    const timeoutMs=operation==='clock-sync'?3000:operation==='mutate'?this.timeout:60_000;
     const sentAt=Date.now(), deadline=sentAt+(operation==='mutate'?Math.min(this.timeout,15_000):45_000);
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{ this.pending.delete(id); console.warn('[bridge] request timed out', {operation,elapsedMs:Date.now()-sentAt,deadlineRemainingMs:deadline-Date.now()}); reject(new Failure(504,'Minecraft request timed out. Execution may have started; inspect player history and audit before retrying.')); },timeoutMs);
@@ -96,7 +129,9 @@ export class Bridge {
         name:actor.name,uuid:actor.uuid,rank:actor.rank,
         permissions:gamePermissionsFor(operation,actor.permissions??[])
       }}:fields;
-      const message=JSON.stringify({version:1,id,deadline,operation,...gameFields});
+      const monotonicDeadline=this.monotonic&&operation!=='clock-sync'&&this.clock
+        ?Math.floor(performance.now()+this.clock.offset+(operation==='mutate'?Math.min(this.timeout,15_000):45_000)):undefined;
+      const message=JSON.stringify({version:1,id,deadline,operation,...gameFields,monotonicDeadline});
       if (Buffer.byteLength(message)>65_536) { clearTimeout(timer); this.pending.delete(id); reject(new Failure(413,'Bridge request too large')); return; }
       peer.send(message,error=>{ if (error) { peer.terminate(); this.failAll(); } });
     });

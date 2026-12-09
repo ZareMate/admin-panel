@@ -36,6 +36,7 @@ export function App() {
   const [sidebarCollapsed,setSidebarCollapsed]=useState(()=>{try{return localStorage.getItem('panel.sidebarCollapsed')==='true';}catch{return false;}});
   useEffect(()=>{try{localStorage.setItem('panel.sidebarCollapsed',String(sidebarCollapsed));}catch{/* Storage may be disabled by the browser. */}},[sidebarCollapsed]);
   const [session,setSession]=useState<Session|null>(null),[mode,setMode]=useState(''),[booted,setBooted]=useState(false);
+  const [gameError,setGameError]=useState('');
   const [error,setError]=useState(''),[loginError,setLoginError]=useState(new URLSearchParams(location.search).get('loginError')||'');
   const [players,setPlayers]=useState<Players>({players:[],serverPlayers:0,maxPlayers:0,punishAvailable:false});
   const [selected,setSelected]=useState<string|null>(null),[detail,setDetail]=useState<Detail|null>(null),[loading,setLoading]=useState(false);
@@ -69,23 +70,23 @@ export function App() {
     if(!sessionRef.current||refreshBusy.current)return;
     refreshBusy.current=true;const version=playersVersion.current;
     try{
-      const current=await api<Session>('/session');setSession(current);if(!has(current,'tab.players'))return;
-      const result=await api<Players>('/players');if(version===playersVersion.current){setPlayers(result);setConnected(true);setUpdated(Date.now());setError('');}
+      const current=await api<Session>('/session');setSession(current);if(viewRef.current!=='players'||!has(current,'tab.players'))return;
+      const result=await api<Players>('/players');if(version===playersVersion.current){setPlayers(result);setConnected(true);setUpdated(Date.now());setGameError('');}
       if(selected&&!action)await loadPlayer(selected);
-    }catch(e){if(version===playersVersion.current){setConnected(false);setError((e as Error).message);}}finally{refreshBusy.current=false;}
+    }catch(e){if(version===playersVersion.current){setConnected(false);setGameError((e as Error).message);}}finally{refreshBusy.current=false;}
   },[api,selected,action,loadPlayer]);
   useEffect(()=>{void(async()=>{try{setMode((await api<{mode:string}>('/auth/method')).mode);setSession(await api<Session>('/session'));}catch(e){if(!(e as Error).message.includes('sign in'))setLoginError((e as Error).message);}finally{setBooted(true);}})();
     if(location.search)history.replaceState(null,'','/');
   },[api]);
   const signedIn=!!session;
   useEffect(()=>{
-    if(!signedIn||!has(sessionRef.current,'tab.players'))return;
+    if(!signedIn||view!=='players'||!has(sessionRef.current,'tab.players'))return;
     let stopped=false;
     const load=()=>{void api<typeof playerRanks>('/player-ranks').then(value=>{if(!stopped){setPlayerRanks(value);setRankError('');}}).catch(()=>{if(!stopped){setPlayerRanks({ranks:[],players:[]});setRankError('Staff ranks unavailable. Check the Discord bot connection.');}});};
     load();const timer=setInterval(load,120000);return()=>{stopped=true;clearInterval(timer);};
-  },[signedIn,api]);
+  },[signedIn,api,view]);
 
-  useEffect(()=>{if(!signedIn)return;void refresh();const timer=setInterval(()=>{if(!document.hidden&&!action&&!liveHealthy.current)void refresh();},30000);return()=>clearInterval(timer);},[signedIn,refresh,action]);
+  useEffect(()=>{if(!signedIn)return;void refresh();const timer=setInterval(()=>{if(!document.hidden&&!action&&!liveHealthy.current)void refresh();},30000);return()=>clearInterval(timer);},[signedIn,refresh,action,view]);
   useEffect(()=>{
     if(!signedIn)return;
     let stopped=false,retry:ReturnType<typeof setTimeout>|undefined;
@@ -99,18 +100,18 @@ export function App() {
         if(stopped)return;
         try {
           const message=batches.accept(event.data) as any;if(!message)return;
-          if(message.type==='status'){playersVersion.current++;setConnected(message.connected);if(!message.connected)setError('Minecraft server disconnected. Waiting for reconnection…');}
-          if(message.type==='live-error'){liveHealthy.current=false;setError(message.error);}
-          if(message.type==='players'){playersVersion.current++;liveHealthy.current=true;setPlayers(message.data);setConnected(true);setUpdated(Date.now());setError('');}
+          if(message.type==='status'){playersVersion.current++;setConnected(message.connected);if(!message.connected)setGameError('Minecraft server disconnected. Waiting for reconnection…');}
+          if(message.type==='live-error'){liveHealthy.current=false;setGameError(message.error);}
+          if(message.type==='players'){playersVersion.current++;liveHealthy.current=true;setPlayers(message.data);setConnected(true);setUpdated(Date.now());setGameError('');}
           if(message.type==='player'&&message.player===selectedRef.current&&viewRef.current==='players'&&!actionRef.current){detailVersion.current++;setDetail(message.data);setLoading(false);}
-        }catch{batches.reset();liveHealthy.current=false;setError('Invalid live update. Reconnecting…');socket.close();}
+        }catch{batches.reset();liveHealthy.current=false;setGameError('Invalid live update. Reconnecting…');socket.close();}
       };
       socket.onclose=event=>{
         clearInterval(batchTimer);batches.reset();
         if(stopped)return;liveHealthy.current=false;setConnected(false);
         if(event.code===4002){setDetail(null);setAction(null);detailVersion.current++;void api<Session>('/session').then(current=>{if(!stopped){setSession(current);retry=setTimeout(connect,0);}}).catch(()=>setSession(null));return;}
         if(event.code===4001){setSession(null);setSelected(null);setDetail(null);setAction(null);detailVersion.current++;return;}
-        setError('Live connection interrupted. Reconnecting…');retry=setTimeout(connect,2000);
+        setGameError('Live connection interrupted. Reconnecting…');retry=setTimeout(connect,2000);
       };
       socket.onerror=()=>{liveHealthy.current=false;};
     };
@@ -178,16 +179,16 @@ export function App() {
     {canDns&&<button id="dns-nav" className={'nav-button '+(view==='dns'?'active':'')} title="Cloudflare DNS" aria-label="Cloudflare DNS" onClick={()=>changeView('dns')}><TabIcon name="tsa"/><span className="nav-text">Cloudflare DNS</span></button>}
   <span className="selector-highlight" aria-hidden="true" hidden/></nav><div className="sidebar-bottom"><div className="connection"><i className={connected?'':'stale'}/>{connected?'Server connected':'Server disconnected'}</div><div className="staff"><span className="avatar staff-avatar">{displayName(session.name).slice(0,2)}</span><div><strong title={session.name}>{displayName(session.name)}</strong><small>{session.rank}</small></div><button id="logout" className="icon-button" aria-label="Sign out" onClick={async()=>{try{await api('/logout',{});setSession(null);setDetail(null);setAction(null);setSelected(null);setFilter('all');setStaffFilter('all');setDetectionFilter('all');setPlayerRanks({ranks:[],players:[]});setQuery('');setView('players');setPlayers({players:[],serverPlayers:0,maxPlayers:0,punishAvailable:false});detailVersion.current++;}catch(e){report(e);}}}>↪</button></div></div></aside>
     <main><header className="topbar"><strong>Minecraft administration</strong><span>{updated?'Updated '+new Date(updated).toLocaleTimeString():'Waiting for server'}</span></header><div className="page" ref={pageTransition}>
-      <div className="page-heading"><div><h1>{view==='dns'?'Cloudflare DNS':view==='killFeed'?'Kill feed':view==='map'?'Player map':view==='stats'?'Cheat statistics':view==='tsa'?'TSA configuration':view==='players'?'Player directory':view==='audit'?'Audit log':view==='access'?'Discord rank access':view==='tickets'?'Tickets':view==='todo'?'Developer to-do':view==='suggestions'?'Suggestions':'Panel'}</h1><p className="muted">{view==='players'?'Online and known offline players':'Staff administration'}</p></div><button id="refresh" className="secondary" onClick={()=>{void refresh();if(view==='dns'||view==='tsa'||view==='stats'||view==='map'||view==='killFeed')setTsaRefresh(value=>value+1);if(view==='audit')void api<AuditRow[]>('/audit').then(setAudit).catch(report);}}>Refresh</button></div>
-      {error&&<p id="page-error" className="banner error" role="alert">{error}</p>}
+      <div className="page-heading"><div><h1>{view==='dns'?'Cloudflare DNS':view==='killFeed'?'Kill feed':view==='map'?'Player map':view==='stats'?'Cheat statistics':view==='tsa'?'TSA configuration':view==='players'?'Player directory':view==='audit'?'Audit log':view==='access'?'Discord rank access':view==='tickets'?'Tickets':view==='todo'?'Developer to-do':view==='suggestions'?'Suggestions':'Panel'}</h1><p className="muted">{view==='players'?'Online and known offline players':'Staff administration'}</p></div><button id="refresh" className="secondary" onClick={()=>{if(view==='players')void refresh();if(view==='dns'||view==='tsa'||view==='stats'||view==='map'||view==='killFeed'||view==='tickets'||view==='todo'||view==='suggestions')setTsaRefresh(value=>value+1);if(view==='audit')void api<AuditRow[]>('/audit').then(setAudit).catch(report);}}>Refresh</button></div>
+      {(error||(view==='players'&&gameError))&&<p id="page-error" className="banner error" role="alert">{error||gameError}</p>}
       {view==='killFeed'&&canKillFeed&&<KillFeed key={session.csrf+tsaRefresh} api={api} session={session}/>}
       {view==='map'&&canMap&&<PlayerMap key={session.csrf+tsaRefresh} api={api} session={session}/>}
       {view==='stats'&&canStats&&<CheatStatistics key={session.csrf+tsaRefresh} api={api}/>}
       {view==='dns'&&canDns&&<DnsConfiguration key={session.csrf+tsaRefresh} api={api} canEdit={has(session,'dns.edit')}/>}
       {view==='tsa'&&canTsa&&<TsaConfiguration key={session.csrf+tsaRefresh} api={api} canEdit={has(session,'tsa.configure')} canEditLists={has(session,'tsa.lists.edit')}/>}
-      {view==='tickets'&&canTickets&&<Tickets key={session.csrf} api={api} canReply={has(session,'tickets.reply')}/>}
-      {view==='todo'&&canTodo&&<Todos api={api} session={session} onAssignedCount={setMyTodoCount}/>}
-      {view==='suggestions'&&canSuggestions&&<Suggestions key={session.csrf} api={api} session={session}/>}
+      {view==='tickets'&&canTickets&&<Tickets key={session.csrf+tsaRefresh} api={api} canReply={has(session,'tickets.reply')}/>}
+      {view==='todo'&&canTodo&&<Todos key={session.csrf+tsaRefresh} api={api} session={session} onAssignedCount={setMyTodoCount}/>}
+      {view==='suggestions'&&canSuggestions&&<Suggestions key={session.csrf+tsaRefresh} api={api} session={session}/>}
       {view==='none'&&<p className="notice">Your rank has no permitted tabs. Contact someone who manages panel permissions.</p>}
       {view==='players'&&<><div className="stats"><article><span>Known players</span><strong>{players.players.length}</strong></article><article><span>Online</span><strong>{players.serverPlayers}</strong><small>of {players.maxPlayers} slots</small></article><article><span>Punish</span><strong className="stat-text">{players.punishAvailable?'Connected':'Unavailable'}</strong></article></div>
       <div className="directory"><section className="card"><div className="section-header"><h2>Players</h2><span className="pill">{filtered.length}</span></div><label className="search-box"><input id="search" aria-label="Search players" placeholder="Search name or UUID…" value={query} onChange={e=>setQuery(e.target.value)}/></label><ToggleSelector label="Player status" options={['all','online','offline'].map(value=>({value,label:value[0]!.toUpperCase()+value.slice(1)}))} value={filter} onChange={setFilter} dataAttribute="data-filter"/><div className="directory-filters"><SelectField label="Staff rank" ariaLabel="Filter players by staff rank" value={staffFilter} onChange={setStaffFilter} options={[{value:'all',label:'All ranks'},{value:'staff',label:'Any staff rank'},{value:'none',label:'No staff rank'},...playerRanks.ranks.map(rank=>({value:'rank:'+rank,label:rank}))]}/>{rankError&&<p className="fine" role="status">{rankError}</p>}{canDetect&&<SelectField label="Detection status" ariaLabel="Filter players by detection status" value={detectionFilter} onChange={setDetectionFilter} options={[{value:'all',label:'All detection statuses'},{value:'detected',label:'Has detections'},{value:'clean',label:'No detections'}]}/>}</div><div id="player-rows" className="player-rows">{filtered.map(p=><button key={p.uuid} className={'player-row '+(selected===p.uuid?'selected':'')} data-player={p.uuid} aria-pressed={selected===p.uuid} onClick={()=>{setAction(null);void loadPlayer(p.uuid,true).catch(report);}}><Avatar name={p.name} uuid={p.uuid}/><span><strong className={p.hasDetections?'detected-name':''}>{p.name}</strong><small className={p.online?'online':''}>{p.online?'● Online':'Offline'}</small></span><span className="arrow">›</span></button>)}{!filtered.length&&<p className="empty">No players found</p>}</div></section>

@@ -41,7 +41,8 @@ final class BridgeClient implements AutoCloseable {
         if (closed) return;
         LOG.info("Connecting panel bridge to {}", config.url());
         http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10))
-            .header("Authorization", "Bearer " + config.token()).buildAsync(config.url(), new Listener())
+            .header("Authorization", "Bearer " + config.token())
+            .header("X-Bridge-Clock", "monotonic-v1").buildAsync(config.url(), new Listener())
             .whenComplete((ws, error) -> {
                 if (error != null) {
                     LOG.warn("Panel bridge connection to {} failed: {}", config.url(), error.toString());
@@ -97,10 +98,19 @@ final class BridgeClient implements AutoCloseable {
             JsonObject request = JsonParser.parseString(text).getAsJsonObject();
             response.addProperty("id", request.get("id").getAsString());
             if (request.get("version").getAsInt() != 1) throw new IllegalArgumentException("Unsupported bridge protocol");
-            if (request.get("deadline").getAsLong() < System.currentTimeMillis()) throw new BridgeFailure(504, "Request expired before execution");
             String operation = request.get("operation").getAsString();
+            if (!operation.equals("clock-sync")) {
+                boolean monotonic = request.has("monotonicDeadline");
+                long deadline = request.get(monotonic ? "monotonicDeadline" : "deadline").getAsLong();
+                long now = monotonic ? TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) : System.currentTimeMillis();
+                if (deadline < now) throw new BridgeFailure(504, "Request expired before execution");
+            }
             JsonElement result;
-            if (operation.equals("unwatch")) {
+            if (operation.equals("clock-sync")) {
+                JsonObject sample = new JsonObject();
+                sample.addProperty("monotonicMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
+                result = sample;
+            } else if (operation.equals("unwatch")) {
                 watches.remove(request.get("watchId").getAsString()); result = new JsonObject();
             } else if (operation.equals("watch")) {
                 String key = RequestFields.string(request, "watchId", 80);
