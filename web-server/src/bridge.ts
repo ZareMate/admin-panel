@@ -46,7 +46,7 @@ export class Bridge {
         const end=performance.now(),rtt=end-start;
         if(typeof sample.monotonicMs!=='number'||!Number.isSafeInteger(sample.monotonicMs))throw new Failure(503,'Invalid Minecraft clock sample');
         // Lower bound on remote clock offset: never extend a deadline by network delay.
-        if(rtt<=2000&&(!best||rtt<best.rtt))best={offset:sample.monotonicMs-end-2,at:end,rtt};
+        if(rtt<=2000&&(!best||rtt<best.rtt))best={offset:sample.monotonicMs-end-100,at:end,rtt};
       }
       if(!best||this.peer!==peer)throw new Failure(503,'Minecraft clock calibration unavailable');
       this.clock=best;
@@ -110,6 +110,10 @@ export class Bridge {
     if (!this.connected) return Promise.reject(this.offline());
     if(this.monotonic&&operation!=='clock-sync'&&(!this.clock||performance.now()-this.clock.at>45_000)){
       const peer=this.peer!;
+      if(operation==='mutate'||operation==='tsa-list-update'||operation==='tsa-setting-update'){
+        void this.calibrate(peer).catch(()=>{});
+        return Promise.reject(new Failure(503,'Minecraft clock calibration pending; retry the action'));
+      }
       return this.calibrate(peer).then(()=>{if(this.peer!==peer)throw this.offline();return this.call(operation,fields);});
     }
     if (this.pending.size>=32) return Promise.reject(new Failure(503,'Minecraft bridge busy'));
